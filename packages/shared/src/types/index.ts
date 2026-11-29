@@ -1992,6 +1992,15 @@ export interface ContactConfirmationSummary {
     children: Array<{ name: string; className: string | null }>
   }>
   noUaeChildren: Array<{ name: string; className: string | null; parents: string[] }>
+  /** Push reach: children with at least one parent whose phone/browser is registered. */
+  notifications: { childrenCovered: number; parentsOn: number; parentsOff: number; parentsOffNeverSignedIn: number }
+  noNotifications: Array<{
+    id: string
+    name: string
+    email: string
+    signedIn: boolean
+    children: Array<{ name: string; className: string | null }>
+  }>
 }
 
 /** A parent's correction to their phone or email, waiting for the office to

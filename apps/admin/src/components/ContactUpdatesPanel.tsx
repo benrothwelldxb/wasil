@@ -4,8 +4,8 @@ import { useApi, api, useToast } from '@wasil/shared'
 import type { ContactChangeRequestItem, ContactConfirmationSummary } from '@wasil/shared'
 
 /**
- * Parent contact details: who has confirmed them this term, who hasn't, and
- * the corrections parents have sent.
+ * Parent contact details: who has confirmed them this term, who hasn't, the
+ * corrections parents have sent, and how many families notifications reach.
  *
  * Counts are in CHILDREN — the number the school can check against its roll —
  * with a child covered once any of their parents has answered. Adult figures
@@ -22,10 +22,10 @@ export function ContactUpdatesPanel() {
   const { data: summary } = useApi(() => api.contactChanges.summary(), [])
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
-  const [show, setShow] = useState<'changes' | 'outstanding' | 'noUae' | null>(null)
+  const [show, setShow] = useState<'changes' | 'outstanding' | 'noUae' | 'noPush' | null>(null)
 
   const rows: ContactChangeRequestItem[] = data?.requests ?? []
-  if (!summary?.enabled && rows.length === 0) return null
+  if (!summary && rows.length === 0) return null
 
   const run = async (fn: () => Promise<unknown>, failure: string) => {
     setBusy(true)
@@ -62,6 +62,12 @@ export function ContactUpdatesPanel() {
             ) : (
               <p className="text-xs text-slate-500 mt-0.5">The details check is turned off in Settings.</p>
             )}
+            {summary && summary.children.total > 0 && (
+              <p className="text-xs text-slate-600 mt-1">
+                Notifications on for parents of <strong>{summary.notifications.childrenCovered} of {summary.children.total} children</strong>
+                <span className="text-slate-400"> · {summary.notifications.parentsOn} of {summary.parents.total} parents</span>
+              </p>
+            )}
           </div>
           {summary?.enabled && summary.parents.outstanding > 0 && (
             <button onClick={() => run(() => api.contactChanges.exportOutstanding(), 'Download failed')} disabled={busy} className={btn}>
@@ -81,6 +87,12 @@ export function ContactUpdatesPanel() {
             <button onClick={() => toggleShow('outstanding')} className={tab(show === 'outstanding')}>
               {summary.parents.outstanding} parents still to answer
               {show === 'outstanding' ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </button>
+          )}
+          {summary && summary.noNotifications.length > 0 && (
+            <button onClick={() => toggleShow('noPush')} className={tab(show === 'noPush')}>
+              {summary.notifications.parentsOff} parents with notifications off
+              {show === 'noPush' ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             </button>
           )}
           {summary && summary.noUaeChildren.length > 0 && (
@@ -198,6 +210,38 @@ export function ContactUpdatesPanel() {
                     </span>
                   </td>
                   <td className="px-2 py-2 text-slate-500 whitespace-nowrap">{o.lastConfirmedAt ? fmt(o.lastConfirmedAt) : 'Never'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {show === 'noPush' && summary && (
+        <div className="border-t border-slate-200 max-h-80 overflow-auto">
+          <p className="px-4 pt-2 text-xs text-slate-500">
+            No phone or browser registered for notifications, so messages and posts reach them only when they open Connect
+            (or by email after a week away). The app reminds them every 4 weeks.
+            {summary.notifications.parentsOffNeverSignedIn > 0 &&
+              ` ${summary.notifications.parentsOffNeverSignedIn} have never signed in at all.`}
+          </p>
+          <table className="w-full text-xs">
+            <thead className="text-left text-slate-500 sticky top-0 bg-white">
+              <tr>
+                <th className="px-4 py-2 font-medium">Parent</th>
+                <th className="px-2 py-2 font-medium">Children</th>
+                <th className="px-2 py-2 font-medium">Signed in</th>
+              </tr>
+            </thead>
+            <tbody className="text-slate-700">
+              {summary.noNotifications.map(n => (
+                <tr key={n.id} className="border-t border-slate-100">
+                  <td className="px-4 py-2">
+                    <div className="font-medium text-slate-900">{n.name}</div>
+                    <div className="text-slate-500">{n.email}</div>
+                  </td>
+                  <td className="px-2 py-2">{childList(n.children)}</td>
+                  <td className="px-2 py-2">{n.signedIn ? 'Yes' : 'Never'}</td>
                 </tr>
               ))}
             </tbody>

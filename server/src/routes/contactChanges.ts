@@ -174,13 +174,24 @@ export async function contactSummary(schoolId: string, now = new Date()) {
   ])
   const intervalDays = school?.contactConfirmDays ?? 0
   const enabled = intervalDays > 0
+  // Which parents have at least one phone or browser registered for push.
+  // A token is removed only when Apple/Google say it is dead (#178), so this
+  // is "a device we would send to", not proof the last send arrived.
+  const withDevice = new Set(
+    (await prisma.deviceToken.findMany({
+      where: { userId: { in: parents.map(p => p.id) } },
+      select: { userId: true },
+      distinct: ['userId'],
+    })).map(t => t.userId),
+  )
 
-  type Child = { id: string; name: string; className: string | null; parents: string[]; confirmed: boolean; reachable: boolean }
+  type Child = { id: string; name: string; className: string | null; parents: string[]; confirmed: boolean; reachable: boolean; notified: boolean }
   const children = new Map<string, Child>()
   const outstanding: Array<{
     id: string; name: string; email: string; phone: string | null; phoneReachable: boolean
     lastConfirmedAt: string | null; signedIn: boolean; children: Array<{ name: string; className: string | null }>
   }> = []
+  const noNotifications: Array<{ id: string; name: string; email: string; signedIn: boolean; children: Array<{ name: string; className: string | null }> }> = []
   let parentsTotal = 0
   let parentsConfirmed = 0
 
@@ -198,11 +209,18 @@ export async function contactSummary(schoolId: string, now = new Date()) {
       className: l.student.class?.name ?? null,
     }))
     for (const k of kids) {
-      const c = children.get(k.id) ?? { ...k, parents: [], confirmed: false, reachable: false }
+      const c = children.get(k.id) ?? { ...k, parents: [], confirmed: false, reachable: false, notified: false }
       c.parents.push(p.name)
       c.confirmed ||= confirmed
       c.reachable ||= reachable
+      c.notified ||= withDevice.has(p.id)
       children.set(k.id, c)
+    }
+    if (!withDevice.has(p.id)) {
+      noNotifications.push({
+        id: p.id, name: p.name, email: p.email, signedIn: signIn.signedIn.has(p.id),
+        children: kids.map(({ name, className }) => ({ name, className })),
+      })
     }
     if (!confirmed) {
       outstanding.push({
@@ -234,6 +252,16 @@ export async function contactSummary(schoolId: string, now = new Date()) {
       outstandingNeverSignedIn: outstanding.filter(o => !o.signedIn).length,
     },
     outstanding,
+    /** Push reach, independent of the details check (shown even when it's off). */
+    notifications: {
+      /** Children at least one of whose parents has a device registered. */
+      childrenCovered: all.filter(c => c.notified).length,
+      parentsOn: parentsTotal - noNotifications.length,
+      parentsOff: noNotifications.length,
+      /** Of those off, how many have never signed in at all. */
+      parentsOffNeverSignedIn: noNotifications.filter(n => !n.signedIn).length,
+    },
+    noNotifications,
     noUaeChildren: all
       .filter(c => !c.reachable)
       .map(c => ({ name: c.name, className: c.className, parents: c.parents }))

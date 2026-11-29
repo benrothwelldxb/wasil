@@ -15,6 +15,7 @@ const prismaMock = {
   user: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
   school: { findUnique: vi.fn() },
   termDate: { findFirst: vi.fn() },
+  deviceToken: { findMany: vi.fn(async () => []) },
   contactChangeRequest: {
     findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), delete: vi.fn(),
   },
@@ -296,6 +297,21 @@ describe('who has confirmed', () => {
     expect(r.parents).toEqual({ total: 3, confirmed: 1, outstanding: 2, outstandingNeverSignedIn: 1 })
     expect(r.outstanding.map(o => o.id)).toEqual(['dad', 'gran'])
     expect(r.noUaeChildren).toEqual([{ name: 'Omar K', className: '1B', parents: ['gran'] }])
+  })
+
+  // Push reach, in children: Amina is covered by Mum's phone even though Dad
+  // has none; Omar's only parent has no device.
+  it('counts children reached by notifications, and lists parents with none', async () => {
+    prismaMock.user.findMany.mockResolvedValue([
+      parent('mum', '+971501111111', daysAgo(5), [kid('s1', 'Amina', '3A')]),
+      parent('dad', '+971502222222', daysAgo(5), [kid('s1', 'Amina', '3A')]),
+      parent('gran', '+971503333333', daysAgo(5), [kid('s2', 'Omar', '1B')]),
+    ])
+    prismaMock.deviceToken.findMany.mockResolvedValue([{ userId: 'mum' }])
+    const r = await contactSummary('sch-1', NOW)
+
+    expect(r.notifications).toEqual({ childrenCovered: 1, parentsOn: 1, parentsOff: 2, parentsOffNeverSignedIn: 1 })
+    expect(r.noNotifications.map(n => n.id)).toEqual(['dad', 'gran'])
   })
 
   // Same rule as the prompt, so the panel never calls someone confirmed whom
