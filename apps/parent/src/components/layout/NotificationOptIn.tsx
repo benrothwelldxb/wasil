@@ -1,74 +1,144 @@
 import { useEffect, useState } from 'react'
 import { Bell, X } from 'lucide-react'
+import { Capacitor } from '@capacitor/core'
+import { PushNotifications } from '@capacitor/push-notifications'
 import {
-  isWebPushSupported,
-  getNotificationPermission,
+  getDevicePushState,
   requestAndEnableWebPush,
   OPTIN_DISMISSED_KEY as DISMISSED_KEY,
 } from '../../services/webPush'
+import { initPushNotifications } from '../../services/pushNotifications'
+import { nudgeDue } from '../../utils/notificationNudge'
 
 /**
- * Post-login "Turn on notifications" nudge for the parent PWA. Web-only, and a
- * sibling to <InstallPrompt/> — both are mounted inside AppLayout, which only
- * renders for authenticated parents.
+ * "You're missing messages from school" — for a parent whose notifications are
+ * off on THIS device. Web and native app both.
  *
- * We deliberately do NOT auto-call Notification.requestPermission(): browsers
- * penalise unsolicited permission prompts. The banner only appears when web push
- * is actually usable (see isWebPushSupported — includes the iOS "must be
- * installed/standalone" guard) AND permission is still `default`. Clicking
- * "Turn on" triggers the permission prompt, then the getToken+register flow.
- * Dismissal is remembered in localStorage so it never nags — but notification
- * settings clears that flag (and offers its own "turn on"), so a parent who
- * swiped this away still has a way back.
+ * It used to be a one-shot web banner: swiped away once, never seen again, and
+ * never shown at all to a parent who had tapped "Block". Those are exactly the
+ * families who miss a teacher's message, and since #176 staff can see it
+ * ("Not notified"). So now:
+ *
+ *  • it comes back every NUDGE_EVERY_DAYS after being dismissed — a nudge, not
+ *    a nag, and not a modal;
+ *  • not asked yet → one "Turn on" tap (web: the browser prompt; app: the OS
+ *    prompt). We still never auto-prompt: browsers penalise unsolicited asks;
+ *  • blocked → the steps for this device. No API can lift a block, so a "Turn
+ *    on" button there would be a lie;
+ *  • never on a day the contact-details check has already interrupted them.
+ *
+ * Silent when notifications work, when the parent turned this device off in
+ * Connect's own settings (their choice — "granted-off"), on an iPhone browser
+ * tab (InstallPrompt handles "add to Home Screen" first), and where push is
+ * unsupported. Notification settings clears the dismissal, so there is always
+ * a way back.
  */
+/** Written by the contact-details prompt the day it shows (shared package). */
+const CONTACT_PROMPT_DAY_KEY = 'wasil-contact-prompt-shown-on'
+/** Let the contact-details prompt claim the day first if it is going to. */
+const SETTLE_MS = 3000
+
+type NudgeState = 'web-ask' | 'web-denied' | 'native-ask' | 'native-denied'
+
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && (navigator as unknown as { maxTouchPoints?: number }).maxTouchPoints! > 1)
+}
+
+async function detect(): Promise<NudgeState | null> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const { receive } = await PushNotifications.checkPermissions()
+      if (receive === 'granted') return null
+      return receive === 'denied' ? 'native-denied' : 'native-ask'
+    } catch {
+      return null
+    }
+  }
+  const state = getDevicePushState()
+  if (state === 'default') return 'web-ask'
+  if (state === 'denied') return 'web-denied'
+  return null
+}
+
+function stepsFor(state: NudgeState): string | null {
+  const ios = Capacitor.isNativePlatform() ? Capacitor.getPlatform() === 'ios' : isIosDevice()
+  if (state === 'native-denied') {
+    return ios
+      ? 'Open your iPhone Settings → Notifications → tap this app → turn on Allow Notifications.'
+      : 'Open your phone Settings → Apps → tap this app → Notifications → turn them on.'
+  }
+  if (state === 'web-denied') {
+    return ios
+      ? 'Open your iPhone Settings → Notifications → tap this app → turn on Allow Notifications.'
+      : 'Notifications are blocked for this site. Tap the icon to the left of the web address → Notifications → Allow.'
+  }
+  return null
+}
+
 export function NotificationOptIn() {
-  const [visible, setVisible] = useState(false)
+  const [state, setState] = useState<NudgeState | null>(null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    let dismissed = false
-    try {
-      dismissed = localStorage.getItem(DISMISSED_KEY) === 'true'
-    } catch {
-      // storage unavailable — treat as not dismissed
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      if (!nudgeDue(read(DISMISSED_KEY))) return
+      if (read(CONTACT_PROMPT_DAY_KEY) === today()) return
+      const s = await detect()
+      if (!cancelled) setState(s)
+    }, SETTLE_MS)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
     }
-    if (dismissed) return
-    if (!isWebPushSupported()) return
-    if (getNotificationPermission() !== 'default') return
-    setVisible(true)
   }, [])
 
   const remember = () => {
     try {
-      localStorage.setItem(DISMISSED_KEY, 'true')
+      localStorage.setItem(DISMISSED_KEY, new Date().toISOString())
     } catch {
       // best effort
     }
   }
 
   const dismiss = () => {
-    setVisible(false)
+    setState(null)
     remember()
   }
 
   const enable = async () => {
     setBusy(true)
     try {
-      await requestAndEnableWebPush()
+      if (state === 'native-ask') await initPushNotifications()
+      else await requestAndEnableWebPush()
     } finally {
       setBusy(false)
-      // Whatever the outcome (granted, denied, or dismissed), hide and remember
-      // so we don't re-prompt on every visit.
-      setVisible(false)
+      // Whatever they chose, hide and wait the full interval before asking again.
+      setState(null)
       remember()
     }
   }
 
-  if (!visible) return null
+  if (!state) return null
+  const steps = stepsFor(state)
 
   return (
     <div
-      className="fixed left-4 right-4 z-40 bg-white rounded-warm shadow-lg border border-burgundy-100 flex items-center gap-3 px-4 py-3"
+      className="fixed left-4 right-4 z-40 bg-white rounded-warm shadow-lg border border-burgundy-100 flex items-start gap-3 px-4 py-3"
       // Sits above the install nudge (which is anchored ~76px) so they don't overlap.
       style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 140px)' }}
       role="status"
@@ -77,19 +147,23 @@ export function NotificationOptIn() {
         <Bell className="w-4 h-4 text-burgundy" />
       </div>
       <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold text-gray-900">Turn on notifications</p>
-        <p className="text-xs text-gray-500">Get alerts for messages, events and reminders.</p>
+        <p className="text-sm font-semibold text-gray-900">You’re missing messages from school</p>
+        <p className="text-xs text-gray-500 mt-0.5">
+          {steps ?? 'Turn on notifications so you see messages from your child’s teacher straight away.'}
+        </p>
       </div>
-      <button
-        onClick={enable}
-        disabled={busy}
-        className="flex-shrink-0 text-sm font-semibold text-white bg-burgundy rounded-warm-btn px-3 py-2 disabled:opacity-60"
-      >
-        {busy ? 'Enabling…' : 'Turn on'}
-      </button>
+      {!steps && (
+        <button
+          onClick={enable}
+          disabled={busy}
+          className="flex-shrink-0 self-center text-sm font-semibold text-white bg-burgundy rounded-warm-btn px-3 py-2 disabled:opacity-60"
+        >
+          {busy ? 'Turning on…' : 'Turn on'}
+        </button>
+      )}
       <button
         onClick={dismiss}
-        aria-label="Dismiss notifications prompt"
+        aria-label="Not now"
         className="flex-shrink-0 w-8 h-8 flex items-center justify-center text-gray-400"
       >
         <X className="w-4 h-4" />

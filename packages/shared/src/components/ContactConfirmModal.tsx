@@ -56,6 +56,9 @@ export function ContactConfirmModal({
         // No phone yet → straight to entering one.
         setEditingPhone(!prompt.phone)
         setOpen(true)
+        // So the parent app's notifications nudge doesn't interrupt the same
+        // day as well (it reads this key).
+        try { localStorage.setItem('wasil-contact-prompt-shown-on', new Date().toISOString().slice(0, 10)) } catch { /* best effort */ }
       })
       .catch(() => { /* network blip — don't block the app */ })
     return () => { cancelled = true }
