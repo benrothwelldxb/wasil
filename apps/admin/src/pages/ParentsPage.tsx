@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { X, Trash2, Users, RefreshCw, Mail, Copy, CheckCircle, XCircle, Clock, Eye, Search, Send, KeyRound, Printer, Ticket, BellRing, BellOff } from 'lucide-react'
 import { useTheme, useApi, api, ConfirmModal, useToast } from '@wasil/shared'
-import type { ParentInvitation, InvitationStatus, Class, ClassSignInCodes, ClassSignInCode, ParentRow } from '@wasil/shared'
+import type { ParentInvitation, InvitationStatus, Class, ClassSignInCodes, ClassSignInCode, ParentRow, TestPushResult } from '@wasil/shared'
 import QRCode from 'qrcode'
 import { HubSyncBanner } from '../components/HubSyncBanner'
 import { ContactUpdatesPanel } from '../components/ContactUpdatesPanel'
@@ -136,6 +136,10 @@ export function ParentsPage() {
   const [signInCode, setSignInCode] = useState<{ code: string; expiresAt: string } | null>(null)
   const [isGeneratingCode, setIsGeneratingCode] = useState(false)
   const [codeCopied, setCodeCopied] = useState(false)
+
+  // "Send test notification": per parent, the last result shown under their badge.
+  const [testingPushFor, setTestingPushFor] = useState<string | null>(null)
+  const [testPushResults, setTestPushResults] = useState<Record<string, TestPushResult>>({})
 
   const { data: parentsData, refetch: refetchParents } = useApi(
     () => api.parentInvitations.listParents({ search: parentsSearch, page: parentsPage, limit: 50, status: signInFilter }),
@@ -332,24 +336,106 @@ export function ParentsPage() {
    * they have a bigger one, already shown in "Signed in", and amber on both
    * would just be noise.
    */
+  const handleTestPush = async (parent: ParentRow) => {
+    setTestingPushFor(parent.id)
+    try {
+      const result = await api.parentInvitations.testPush(parent.id)
+      setTestPushResults(prev => ({ ...prev, [parent.id]: result }))
+      // Dead devices were removed server-side; show the column as it now is.
+      if (result.results.some(r => r.outcome === 'GONE')) refetchParents()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not send test notification')
+    } finally {
+      setTestingPushFor(null)
+    }
+  }
+
+  const deviceName = (d: { platform: string; label: string | null }) =>
+    d.label || `${PLATFORM_LABELS[d.platform] || d.platform} (device not known yet)`
+
+  /** What the last test said, one line per device. */
+  const renderTestResult = (result: TestPushResult) => {
+    if (result.unavailable && result.results.every(r => r.outcome === 'FAILED')) {
+      return <div className="text-xs text-red-700 mt-1">Couldn’t reach Google’s push service. Try again in a minute.</div>
+    }
+    if (result.results.length === 0) {
+      return <div className="text-xs text-amber-800 mt-1">No devices registered — nothing to send to.</div>
+    }
+    return (
+      <ul className="mt-1 space-y-0.5">
+        {result.results.map(r => (
+          <li key={r.id} className="text-xs">
+            {r.outcome === 'DELIVERED' && (
+              <span className="text-green-700" title="Google accepted it for this device. If it didn't appear, the device is holding it back: OS notification settings, Focus / Do Not Disturb, or (desktop) the browser isn't open.">
+                ✓ Sent to {deviceName(r)}
+              </span>
+            )}
+            {r.outcome === 'GONE' && (
+              <span className="text-red-700" title="This device no longer accepts notifications (app removed, browser data cleared, or Home Screen icon deleted). It has been removed — the parent needs to turn notifications on again.">
+                ✗ {deviceName(r)} is gone — removed
+              </span>
+            )}
+            {r.outcome === 'FAILED' && (
+              <span className="text-amber-800" title="Google didn't accept it this time, for a reason other than the device being gone. Try again shortly.">
+                ! {deviceName(r)}: not sent, try again
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+
   const getNotificationBadge = (parent: ParentRow) => {
     const push = parent.push
     // Older cached response with no push field — say nothing rather than guess.
     if (!push) return <span className="text-xs text-gray-400">—</span>
+    const testResult = testPushResults[parent.id]
 
     if (push.enabled) {
       const platforms = push.platforms.map(pf => PLATFORM_LABELS[pf] || pf).join(', ')
+      const devices = push.devices ?? []
       return (
         <>
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
             <BellRing className="h-3 w-3 mr-1" />
             {platforms || 'On'}
           </span>
-          {push.lastRegisteredAt && (
+          {devices.length > 0 ? (
+            <ul className="mt-1 space-y-0.5">
+              {devices.map(d => (
+                <li key={d.id} className="text-xs text-gray-500" title={`Last opened ${new Date(d.lastSeenAt).toLocaleString()}`}>
+                  {deviceName(d)}
+                  <span className="text-gray-400"> · {new Date(d.lastSeenAt).toLocaleDateString()}</span>
+                </li>
+              ))}
+            </ul>
+          ) : push.lastRegisteredAt && (
             <div className="text-xs text-gray-400 mt-1">
               Since {new Date(push.lastRegisteredAt).toLocaleDateString()}
             </div>
           )}
+          <button
+            onClick={() => handleTestPush(parent)}
+            disabled={testingPushFor === parent.id}
+            className="mt-1 text-xs font-medium text-indigo-700 hover:underline disabled:opacity-50"
+            title="Send a test notification to each of this parent's devices and see which ones Google accepted"
+          >
+            {testingPushFor === parent.id ? 'Sending test…' : 'Send test'}
+          </button>
+          {testResult && renderTestResult(testResult)}
+        </>
+      )
+    }
+
+    if (testResult) {
+      return (
+        <>
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-800">
+            <BellOff className="h-3 w-3 mr-1" />
+            Not enabled
+          </span>
+          {renderTestResult(testResult)}
         </>
       )
     }

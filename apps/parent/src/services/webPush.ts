@@ -268,7 +268,7 @@ export async function enableWebPush(): Promise<string | null> {
 
     if (!token) return null
 
-    await deviceTokens.register({ token, platform: 'web' })
+    await deviceTokens.register({ token, platform: 'web', installed: isInstalledApp() })
     // This device is on again — undo any earlier explicit "off".
     writeFlag(LOCALLY_DISABLED_KEY, false)
 
@@ -359,5 +359,18 @@ export async function disableWebPush(): Promise<void> {
     }
   } catch (err) {
     console.error('Web push: failed to disable', err)
+  }
+}
+
+/** Opened from the Home Screen / as an installed app rather than a tab —
+ *  so the office can see "installed app" against this device. */
+function isInstalledApp(): boolean {
+  try {
+    return (
+      window.matchMedia?.('(display-mode: standalone)').matches === true ||
+      (navigator as unknown as { standalone?: boolean }).standalone === true
+    )
+  } catch {
+    return false
   }
 }

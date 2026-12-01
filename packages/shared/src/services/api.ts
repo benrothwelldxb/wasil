@@ -1355,7 +1355,8 @@ export const notifications = {
 
 // Device Tokens
 export const deviceTokens = {
-  register: (data: { token: string; platform: DeviceTokenPlatform }) =>
+  /** `installed`: web only — opened as the installed (Home Screen) app. */
+  register: (data: { token: string; platform: DeviceTokenPlatform; installed?: boolean }) =>
     fetchApi<{ success: boolean }>('/api/device-tokens', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -1376,6 +1377,21 @@ export interface ParentPushStatus {
   platforms: string[]
   /** Most recent token registration/refresh; null when there are none. */
   lastRegisteredAt: string | null
+  /** Each registered device, newest first. Optional for older responses. */
+  devices?: ParentPushDevice[]
+}
+export interface ParentPushDevice {
+  id: string
+  platform: string
+  /** e.g. "iPhone · Home Screen app", "Mac · Chrome". Null until a device
+   *  registered before labels existed next opens the app. */
+  label: string | null
+  lastSeenAt: string
+}
+export interface TestPushResult {
+  results: { id: string; platform: string; label: string | null; outcome: 'DELIVERED' | 'GONE' | 'FAILED' }[]
+  /** Google's push service could not be reached at all. */
+  unavailable: boolean
 }
 export interface ParentRow {
   id: string
@@ -1471,6 +1487,10 @@ export const parentInvitations = {
       method: 'POST',
     }),
 
+  /** Send a test notification to each of a parent's devices; says which
+   *  ones Google accepted. Removes devices that are gone. */
+  testPush: (parentId: string) =>
+    fetchApi<TestPushResult>(`/api/parent-invitations/parents/${parentId}/test-push`, { method: 'POST' }),
   listParents: (params?: { search?: string; classId?: string; page?: number; limit?: number; status?: 'all' | 'never' | 'signed-in' }) => {
     const searchParams = new URLSearchParams()
     if (params?.search) searchParams.append('search', params.search)

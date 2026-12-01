@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import prisma from '../services/prisma.js'
 import { isAuthenticated } from '../middleware/auth.js'
+import { deviceLabel } from '../services/deviceLabel.js'
 
 const router = Router()
 
@@ -8,7 +9,7 @@ const router = Router()
 router.post('/', isAuthenticated, async (req, res) => {
   try {
     const user = req.user!
-    const { token, platform } = req.body
+    const { token, platform, installed } = req.body
 
     if (!token || !platform) {
       return res.status(400).json({ error: 'token and platform are required' })
@@ -18,10 +19,13 @@ router.post('/', isAuthenticated, async (req, res) => {
       return res.status(400).json({ error: 'platform must be ios, android, or web' })
     }
 
+    // Re-sent every time the app opens, so the label (and updatedAt) stay
+    // current for tokens registered before labels existed.
+    const label = deviceLabel(platform, req.get('user-agent'), installed === true)
     await prisma.deviceToken.upsert({
       where: { userId_token: { userId: user.id, token } },
-      create: { userId: user.id, token, platform },
-      update: { platform },
+      create: { userId: user.id, token, platform, label },
+      update: { platform, label },
     })
 
     res.json({ success: true })

@@ -1510,6 +1510,10 @@ model DeviceToken {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   token     String
   platform  String // "ios", "android", "web"
+  /// What the office sees, e.g. "iPhone · Home Screen app", "Mac · Chrome".
+  /// Worked out from the user agent at registration; null for rows from
+  /// before it was recorded, until that device next opens the app.
+  label     String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

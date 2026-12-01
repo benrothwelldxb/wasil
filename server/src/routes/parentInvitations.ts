@@ -7,6 +7,7 @@ import { isAuthenticated, isAdmin } from '../middleware/auth.js'
 import { logAudit } from '../services/audit.js'
 import { createLoginCode } from './auth.js'
 import { removeGuardianAnswers } from '../services/perChildForms.js'
+import { sendPushNotification, removeInvalidTokens } from '../services/firebase.js'
 import {
   generateAccessCode,
   generateMagicToken,
@@ -196,7 +197,7 @@ router.get('/parents', isAdmin, async (req: Request, res: Response) => {
           // Push status for the roster's "Notifications" column. Page-scoped
           // (50 rows), so this stays a cheap join rather than a roster-wide
           // pre-pass like parentsBySignInStatus.
-          deviceTokens: { select: { platform: true, updatedAt: true } },
+          deviceTokens: { select: { id: true, platform: true, label: true, updatedAt: true }, orderBy: { updatedAt: 'desc' } },
         },
         // orderBy below stays name-asc so the chase list reads like the roster.
         orderBy: { name: 'asc' },
@@ -243,6 +244,14 @@ router.get('/parents', isAdmin, async (req: Request, res: Response) => {
                   Math.max(...p.deviceTokens.map(t => t.updatedAt.getTime()))
                 ).toISOString()
               : null,
+          // One per registered device, newest first — WHICH browser or phone
+          // said yes, not just "Web".
+          devices: p.deviceTokens.map(t => ({
+            id: t.id,
+            platform: t.platform,
+            label: t.label,
+            lastSeenAt: t.updatedAt.toISOString(),
+          })),
         },
         children: [
           ...p.children.map(c => ({ name: c.name, className: c.class.name, studentId: null as string | null })),
@@ -483,6 +492,77 @@ router.post('/parents/:id/sign-in-code', isAdmin, async (req: Request, res: Resp
   } catch (error) {
     console.error('Error generating sign-in code:', error)
     res.status(500).json({ error: 'Failed to generate sign-in code' })
+  }
+})
+
+/**
+ * "Send test notification" — the office's answer to "I'm not getting them".
+ *
+ * Sends to each of the parent's registered devices separately, so the result
+ * says which one Google accepted and which is gone. "Delivered" means FCM took
+ * it for that device; whether it shows is then down to the device (Focus,
+ * OS settings, a closed desktop browser). "Gone" tokens are removed, exactly as
+ * a real send would, so the Notifications column is honest afterwards.
+ */
+const TEST_PUSH_GAP_MS = 30_000
+const lastTestPush = new Map<string, number>()
+
+router.post('/parents/:id/test-push', isAdmin, async (req: Request, res: Response) => {
+  try {
+    const user = req.user!
+    const { id } = req.params
+
+    const parent = await prisma.user.findFirst({
+      where: { id, schoolId: user.schoolId, role: 'PARENT' },
+      select: { id: true, email: true },
+    })
+    if (!parent) return res.status(404).json({ error: 'Parent not found' })
+
+    const last = lastTestPush.get(id)
+    if (last && Date.now() - last < TEST_PUSH_GAP_MS) {
+      return res.status(429).json({ error: 'A test was just sent. Wait half a minute before sending another.' })
+    }
+    lastTestPush.set(id, Date.now())
+
+    const tokens = await prisma.deviceToken.findMany({
+      where: { userId: id },
+      select: { id: true, token: true, platform: true, label: true },
+      orderBy: { updatedAt: 'desc' },
+    })
+
+    const results: { id: string; platform: string; label: string | null; outcome: 'DELIVERED' | 'GONE' | 'FAILED' }[] = []
+    let unavailable = false
+    const gone: string[] = []
+    for (const t of tokens) {
+      const r = await sendPushNotification([t.token], {
+        title: 'Test notification',
+        body: 'If you can see this, messages from school will reach this device.',
+        data: { type: 'TEST', route: '/' },
+      })
+      if (r.unavailable) unavailable = true
+      const outcome = r.successCount > 0 ? 'DELIVERED' : r.failedTokens.length > 0 ? 'GONE' : 'FAILED'
+      if (outcome === 'GONE') gone.push(t.token)
+      results.push({ id: t.id, platform: t.platform, label: t.label, outcome })
+    }
+    if (gone.length > 0) await removeInvalidTokens(gone)
+
+    logAudit({
+      req,
+      action: 'CREATE',
+      resourceType: 'USER',
+      resourceId: id,
+      metadata: {
+        action: 'admin-test-push',
+        parentEmail: parent.email,
+        devices: results.length,
+        delivered: results.filter(r => r.outcome === 'DELIVERED').length,
+      },
+    })
+
+    res.json({ results, unavailable })
+  } catch (error) {
+    console.error('Error sending test notification:', error)
+    res.status(500).json({ error: 'Failed to send test notification' })
   }
 })
 
