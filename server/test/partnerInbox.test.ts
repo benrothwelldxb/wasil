@@ -230,24 +230,25 @@ describe('GET /api/partner/attendance/today', () => {
     prismaMock.attendanceRequest.findMany.mockResolvedValue([
       {
         type: 'ABSENCE', reason: 'illness', notes: 'high temp', startDate: '2026-08-14', endDate: null,
-        time: null, status: 'PENDING',
-        student: { firstName: 'Amina', lastName: 'Khan', class: { name: '1A', hubClassId: 'hc-1' } },
+        time: null, status: 'PENDING', createdAt: new Date('2026-08-14T04:10:00.000Z'),
+        student: { firstName: 'Amina', lastName: 'Khan', hubPupilId: 'hp-1', class: { name: '1A', hubClassId: 'hc-1' } },
       },
       {
         type: 'EARLY_PICKUP', reason: 'appointment', notes: null, startDate: '2026-08-12', endDate: '2026-08-15',
-        time: '13:30', status: 'APPROVED',
-        student: { firstName: 'Bilal', lastName: 'Khan', class: { name: '2B', hubClassId: null } },
+        time: '13:30', status: 'APPROVED', createdAt: new Date('2026-08-11T15:00:00.000Z'),
+        student: { firstName: 'Bilal', lastName: 'Khan', hubPupilId: null, class: { name: '2B', hubClassId: null } },
       },
     ])
     const res = await auth(request(makeApp()).get('/api/partner/attendance/today?school_id=hub-1&date=2026-08-14'))
     expect(res.status).toBe(200)
     expect(res.body.absences).toEqual([
-      { studentName: 'Amina Khan', hubClassId: 'hc-1', className: '1A', type: 'ABSENCE', reason: 'illness', notes: 'high temp', startDate: '2026-08-14', endDate: null, time: null, status: 'PENDING' },
-      { studentName: 'Bilal Khan', hubClassId: null, className: '2B', type: 'EARLY_PICKUP', reason: 'appointment', notes: null, startDate: '2026-08-12', endDate: '2026-08-15', time: '13:30', status: 'APPROVED' },
+      { studentName: 'Amina Khan', hubPupilId: 'hp-1', hubClassId: 'hc-1', className: '1A', type: 'ABSENCE', reason: 'illness', notes: 'high temp', startDate: '2026-08-14', endDate: null, time: null, status: 'PENDING', createdAt: '2026-08-14T04:10:00.000Z' },
+      { studentName: 'Bilal Khan', hubPupilId: null, hubClassId: null, className: '2B', type: 'EARLY_PICKUP', reason: 'appointment', notes: null, startDate: '2026-08-12', endDate: '2026-08-15', time: '13:30', status: 'APPROVED', createdAt: '2026-08-11T15:00:00.000Z' },
     ])
-    // No other pupil PII leaked — exactly these keys.
+    // No other pupil PII leaked — exactly these keys. hubPupilId is an opaque
+    // Hub id Desk already holds (it is the register's key), not new PII.
     expect(Object.keys(res.body.absences[0]).sort()).toEqual(
-      ['className', 'endDate', 'hubClassId', 'notes', 'reason', 'startDate', 'status', 'studentName', 'time', 'type'].sort(),
+      ['className', 'createdAt', 'endDate', 'hubClassId', 'hubPupilId', 'notes', 'reason', 'startDate', 'status', 'studentName', 'time', 'type'].sort(),
     )
   })
 })

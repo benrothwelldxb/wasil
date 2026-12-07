@@ -1,10 +1,12 @@
 import React, { useState, useMemo } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { X, Calendar, Clock, AlertCircle } from 'lucide-react'
 import { PageLogo } from '../components/PageHeader'
 import { useApi, useAuth } from '@wasil/shared'
 import * as api from '@wasil/shared'
 import type { AttendanceRequest, AttendanceRequestType, ChildAttendanceSummary } from '@wasil/shared'
+import { absencePrefillFrom } from '../utils/absencePrefill'
 
 const REQUEST_TYPE_CONFIG: Record<AttendanceRequestType, { label: string; color: string; bg: string }> = {
   ABSENCE: { label: 'Report Absence', color: '#DC2626', bg: '#FEE2E2' },
@@ -135,6 +137,20 @@ export function AttendancePage() {
     if (!requests) return []
     return [...requests].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
   }, [requests])
+
+  // Arrived from an "Is Ada at school today?" reminder: open the absence form
+  // for that child and day, so the parent only has to pick a reason. Once —
+  // the params are cleared so closing the form doesn't reopen it.
+  const [searchParams, setSearchParams] = useSearchParams()
+  React.useEffect(() => {
+    if (children.length === 0) return
+    const prefill = absencePrefillFrom(searchParams, children.map((c) => c.id))
+    if (!searchParams.has('report')) return
+    setSearchParams({}, { replace: true })
+    if (!prefill) return
+    setForm({ ...emptyForm('ABSENCE'), studentId: prefill.studentId, startDate: prefill.date, endDate: prefill.date })
+    setShowModal(true)
+  }, [children, searchParams, setSearchParams])
 
   // Clear toast
   React.useEffect(() => {

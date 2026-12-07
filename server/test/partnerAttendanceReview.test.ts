@@ -74,7 +74,8 @@ describe('GET /api/partner/attendance/today', () => {
       {
         id: 'ar-1', type: 'ABSENCE', reason: 'illness', notes: null,
         startDate: '2026-08-25', endDate: null, time: null, status: 'PENDING',
-        student: { firstName: 'Amina', lastName: 'Khan', class: { name: '1A', hubClassId: 'hc-1' } },
+        createdAt: new Date('2026-08-25T06:00:00.000Z'),
+        student: { firstName: 'Amina', lastName: 'Khan', hubPupilId: 'hp-1', class: { name: '1A', hubClassId: 'hc-1' } },
       },
     ])
 
@@ -82,6 +83,9 @@ describe('GET /api/partner/attendance/today', () => {
 
     expect(res.status).toBe(200)
     expect(res.body.absences[0].id).toBe('ar-1')
+    // Desk joins this to the Hub register on hubPupilId, never on a name.
+    expect(res.body.absences[0].hubPupilId).toBe('hp-1')
+    expect(res.body.absences[0].createdAt).toBe('2026-08-25T06:00:00.000Z')
     expect(prismaMock.attendanceRequest.findMany.mock.calls[0][0].select.id).toBe(true)
   })
 })
@@ -101,7 +105,7 @@ describe('GET /api/partner/attendance/requests', () => {
     time: null,
     status: 'PENDING',
     createdAt: new Date('2026-08-24T06:30:00.000Z'),
-    student: { firstName: 'Ada', lastName: 'Koy', class: { name: 'FS2 Yellow', hubClassId: 'hc-9' } },
+    student: { firstName: 'Ada', lastName: 'Koy', hubPupilId: 'hp-9', class: { name: 'FS2 Yellow', hubClassId: 'hc-9' } },
   }
   const get = (qs = 'school_id=sch-1') =>
     auth(request(makeApp()).get(`/api/partner/attendance/requests?${qs}`))
@@ -118,6 +122,7 @@ describe('GET /api/partner/attendance/requests', () => {
     expect(res.body.requests).toEqual([{
       id: 'ar-9',
       studentName: 'Ada Koy',
+      hubPupilId: 'hp-9',
       hubClassId: 'hc-9',
       className: 'FS2 Yellow',
       type: 'ABSENCE',

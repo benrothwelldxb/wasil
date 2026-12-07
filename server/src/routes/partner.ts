@@ -2,6 +2,7 @@
 //
 //   GET /api/partner/inbox/summary?hub_user_id=<Hub user id> → { unread }
 //   GET /api/partner/attendance/today?school_id=&date=       → today's absences
+//   POST /api/partner/attendance/reminders                   → nudge guardians of unreported absentees
 //
 // Auth is a Bearer partner token (see middleware/partnerAuth). Responses carry
 // only what a partner needs to ROUTE and DISPLAY — a count, or a student's
@@ -388,10 +389,12 @@ router.get('/attendance/today', requirePartner, async (req, res) => {
         endDate: true,
         time: true,
         status: true,
+        createdAt: true,
         student: {
           select: {
             firstName: true,
             lastName: true,
+            hubPupilId: true,
             class: { select: { name: true, hubClassId: true } },
           },
         },
@@ -402,6 +405,9 @@ router.get('/attendance/today', requirePartner, async (req, res) => {
     const absences = rows.map((r) => ({
       id: r.id,
       studentName: `${r.student.firstName} ${r.student.lastName}`.trim(),
+      // The join key against the Hub register (GET /api/v1/attendance). Null
+      // for a pupil not yet linked to Hub — never matched by name instead.
+      hubPupilId: r.student.hubPupilId ?? null,
       hubClassId: r.student.class?.hubClassId ?? null,
       className: r.student.class?.name ?? null,
       type: r.type,
@@ -411,6 +417,9 @@ router.get('/attendance/today', requirePartner, async (req, res) => {
       endDate: r.endDate,
       time: r.time,
       status: r.status,
+      // When the parent filed it — lets Desk tell "reported after our
+      // reminder" from "reported before".
+      createdAt: r.createdAt.toISOString(),
     }))
 
     res.set('Cache-Control', 'private, max-age=30')
@@ -485,6 +494,7 @@ router.get('/attendance/requests', requirePartner, async (req, res) => {
           select: {
             firstName: true,
             lastName: true,
+            hubPupilId: true,
             class: { select: { name: true, hubClassId: true } },
           },
         },
@@ -495,6 +505,7 @@ router.get('/attendance/requests', requirePartner, async (req, res) => {
     const requests = rows.map((r) => ({
       id: r.id,
       studentName: `${r.student.firstName} ${r.student.lastName}`.trim(),
+      hubPupilId: r.student.hubPupilId ?? null,
       hubClassId: r.student.class?.hubClassId ?? null,
       className: r.student.class?.name ?? null,
       type: r.type,
@@ -514,6 +525,225 @@ router.get('/attendance/requests', requirePartner, async (req, res) => {
     res.status(500).json({ error: 'internal_error' })
   }
 })
+
+// "Is your child at school today?" — Desk's reconciled attendance board.
+//
+//   POST /api/partner/attendance/reminders
+//   { school_id: <Hub school id>, hub_user_id: <reception/admin>,
+//     date: "YYYY-MM-DD", hub_pupil_ids: string[] (1–200) }
+//   → 200 { results: [{ hub_pupil_id, sent, recipients,
+//            suppressed?: "unknown_pupil" | "no_guardians"
+//                       | "already_reported" | "already_reminded" }] }
+//
+// At registration Desk reads the Nexquare register through Hub and matches it
+// against parents' reports (/attendance/today, joined on hubPupilId). A pupil
+// absent on the register with nothing reported is a child nobody has accounted
+// for; this reaches that child's guardians, and the tap opens the absence form
+// already filled in for that child and day.
+//
+// Answered per pupil BEFORE dispatch, as /transport/runs is: `sent` means
+// dispatched, never delivered, and `recipients` counts distinct PARENTS, not
+// devices. Suppressions, checked in this order:
+//
+//   unknown_pupil     no current Connect pupil at this school has that Hub id.
+//   already_reported  a parent has already filed an ABSENCE or LATE_ARRIVAL
+//                     covering the date (any status — they told us, which is
+//                     the whole point). The race this closes: the parent files
+//                     between Desk's read and the click. EARLY_PICKUP does not
+//                     count; that child was expected in at registration.
+//   already_reminded  this pupil's family has already been reminded for this
+//                     date. Strictly once per (school, pupil, date) — enforced
+//                     by a unique key, so a double click or two receptionists
+//                     on one board cannot reach a family twice. No `repeat`.
+//   no_guardians      no parent account is linked to the pupil.
+//
+// Connect writes the words (Desk sends no sentence). The notification type is
+// ATTENDANCE_REMINDER, which no notification preference maps to: it is about
+// the parent's own child being unaccounted for, so — like the reply to their
+// own absence request — no switch silences it.
+//
+// `date` must be today in the school's own timezone. A reminder about another
+// day says "this morning" about a morning that is not this one.
+router.post('/attendance/reminders', requirePartner, async (req, res) => {
+  try {
+    const { school_id, hub_user_id, date, hub_pupil_ids } = req.body ?? {}
+    const schoolIdParam = typeof school_id === 'string' ? school_id.trim() : ''
+    if (!schoolIdParam) return res.status(400).json({ error: 'school_id required' })
+    if (typeof date !== 'string' || !DATE_RE.test(date)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' })
+    }
+    if (
+      !Array.isArray(hub_pupil_ids) ||
+      hub_pupil_ids.length === 0 ||
+      hub_pupil_ids.length > 200 ||
+      !hub_pupil_ids.every((id) => typeof id === 'string' && id.trim())
+    ) {
+      return res.status(400).json({ error: 'hub_pupil_ids must be 1–200 non-empty strings' })
+    }
+    // Deduplicated, order kept: one result per pupil, never two for one child.
+    const pupilIds = [...new Set((hub_pupil_ids as string[]).map((id) => id.trim()))]
+
+    const school = await prisma.school.findFirst({
+      where: { OR: [{ hubSchoolId: schoolIdParam }, { id: schoolIdParam }] },
+      select: { id: true, timezone: true },
+    })
+    if (!school) return res.status(404).json({ error: 'school_not_found' })
+    if (await refuseIfPartnerOff(req, res, school.id)) return
+
+    // School membership, exactly as /attendance/:id/review. Desk decides WHICH
+    // staff may press the button (reception/admin); Connect checks only that
+    // the presser really is staff here.
+    const actor = await resolveStaffActor(
+      typeof hub_user_id === 'string' ? hub_user_id.trim() : '',
+      schoolIdParam,
+    )
+    if (!actor) return res.status(403).json({ error: 'actor_not_known' })
+    if (actor.schoolId !== school.id) return res.status(403).json({ error: 'forbidden' })
+
+    if (date !== todayInTimezone(school.timezone ?? 'UTC')) {
+      return res.status(400).json({ error: 'date_not_today' })
+    }
+
+    const students = await prisma.student.findMany({
+      where: { schoolId: school.id, hubPupilId: { in: pupilIds }, leftAt: null },
+      select: { id: true, hubPupilId: true, firstName: true, parentLinks: { select: { userId: true } } },
+    })
+    const byHubId = new Map(students.map((s) => [s.hubPupilId as string, s]))
+    const studentIds = students.map((s) => s.id)
+
+    // Who has already told us. Same window test as /attendance/today.
+    const reports = studentIds.length
+      ? await prisma.attendanceRequest.findMany({
+          where: {
+            schoolId: school.id,
+            studentId: { in: studentIds },
+            type: { in: ['ABSENCE', 'LATE_ARRIVAL'] },
+            startDate: { lte: date },
+            OR: [
+              { endDate: { gte: date } },
+              { AND: [{ endDate: null }, { startDate: { gte: date } }] },
+            ],
+          },
+          select: { studentId: true },
+        })
+      : []
+    const reported = new Set(reports.map((r) => r.studentId))
+
+    // Linked accounts that really are parents at this school — the same filter
+    // sendNotification applies, so `recipients` is the number it will reach.
+    const linkedIds = [...new Set(students.flatMap((s) => s.parentLinks.map((l) => l.userId)))]
+    const parents = linkedIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: linkedIds }, schoolId: school.id, role: 'PARENT' },
+          select: { id: true },
+        })
+      : []
+    const isParent = new Set(parents.map((p) => p.id))
+
+    type Result = {
+      hub_pupil_id: string
+      sent: boolean
+      recipients: number
+      suppressed?: 'unknown_pupil' | 'no_guardians' | 'already_reported' | 'already_reminded'
+    }
+    const results: Result[] = []
+    const toSend: Array<{ reminderId: string; studentId: string; firstName: string; parentIds: string[] }> = []
+
+    for (const hubPupilId of pupilIds) {
+      const student = byHubId.get(hubPupilId)
+      if (!student) {
+        results.push({ hub_pupil_id: hubPupilId, sent: false, recipients: 0, suppressed: 'unknown_pupil' })
+        continue
+      }
+      if (reported.has(student.id)) {
+        results.push({ hub_pupil_id: hubPupilId, sent: false, recipients: 0, suppressed: 'already_reported' })
+        continue
+      }
+      const parentIds = [...new Set(student.parentLinks.map((l) => l.userId))].filter((id) => isParent.has(id))
+      // The claim IS the idempotency: whoever inserts the row sends, anyone
+      // else is told it has been done. Claimed before no_guardians would be
+      // pointless — nothing was sent — so that is checked first.
+      const already = await prisma.attendanceReminder.findUnique({
+        where: { schoolId_studentId_date: { schoolId: school.id, studentId: student.id, date } },
+        select: { id: true },
+      })
+      if (already) {
+        results.push({ hub_pupil_id: hubPupilId, sent: false, recipients: 0, suppressed: 'already_reminded' })
+        continue
+      }
+      if (parentIds.length === 0) {
+        results.push({ hub_pupil_id: hubPupilId, sent: false, recipients: 0, suppressed: 'no_guardians' })
+        continue
+      }
+      try {
+        const reminder = await prisma.attendanceReminder.create({
+          data: { schoolId: school.id, studentId: student.id, date, sentById: actor.id, recipients: parentIds.length },
+          select: { id: true },
+        })
+        toSend.push({ reminderId: reminder.id, studentId: student.id, firstName: student.firstName, parentIds })
+        results.push({ hub_pupil_id: hubPupilId, sent: true, recipients: parentIds.length })
+      } catch (err) {
+        // Lost a race with a concurrent request for the same child and day.
+        if ((err as { code?: string }).code === 'P2002') {
+          results.push({ hub_pupil_id: hubPupilId, sent: false, recipients: 0, suppressed: 'already_reminded' })
+          continue
+        }
+        throw err
+      }
+    }
+
+    if (toSend.length > 0) {
+      await prisma.auditLog.create({
+        data: {
+          userId: actor.id,
+          userName: actor.name,
+          action: 'CREATE',
+          resourceType: 'ATTENDANCE_REMINDER',
+          resourceId: toSend.map((t) => t.reminderId).join(','),
+          metadata: { date, students: toSend.map((t) => t.studentId), via: 'partner' },
+          schoolId: school.id,
+          ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || null,
+        },
+      })
+    }
+
+    res.json({ results })
+
+    // Dispatch after answering. Best-effort, as /transport/runs: the reminder
+    // row is the record, and a push that fails must not make Desk resend.
+    for (const t of toSend) {
+      sendNotification({
+        type: 'ATTENDANCE_REMINDER',
+        ...attendanceReminderWords(t.firstName),
+        resourceType: 'ATTENDANCE_REMINDER',
+        resourceId: t.reminderId,
+        data: { route: absenceFormRoute(t.studentId, date) },
+        target: { targetClass: 'Attendance', schoolId: school.id, parentUserIds: t.parentIds },
+      }).catch((err) => console.error('Attendance reminder notify failed:', err))
+    }
+  } catch (error) {
+    console.error('Error sending partner attendance reminders:', error)
+    if (!res.headersSent) res.status(500).json({ error: 'internal_error' })
+  }
+})
+
+/** What the parent reads on the lock screen. No pronoun — we don't know it. */
+export function attendanceReminderWords(firstName: string): { title: string; body: string } {
+  const name = firstName.trim()
+  const mid = name || 'your child'
+  return {
+    title: `Is ${mid} at school today?`,
+    body:
+      `${name || 'Your child'} wasn't in class at registration this morning and we haven't heard from you. ` +
+      `If ${mid} is absent today, tap to let the school know.`,
+  }
+}
+
+/** The parent app's absence form, opened already filled in for this child and day. */
+export function absenceFormRoute(studentId: string, date: string): string {
+  const q = new URLSearchParams({ report: 'ABSENCE', student: studentId, date })
+  return `/attendance?${q.toString()}`
+}
 
 // Approve or decline one parent-reported absence, from Desk's front-office
 // screen — reception sees the absence on /attendance/today and acts on it there
