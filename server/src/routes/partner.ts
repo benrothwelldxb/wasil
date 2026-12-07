@@ -20,8 +20,8 @@ import { resolveHubStaffMembership } from '../services/hubStaffActor.js'
 import { todayInTimezone, parseWallClockForSchool, parseExpiryForSchool, defaultPostExpiryForSchool } from '../services/dateTime.js'
 import { currentStaffWhere, hasLeft } from '../services/currentStaff.js'
 import { describeAttachments } from '../services/attachmentSummary.js'
-import { sendPushNotification, removeInvalidTokens } from '../services/firebase.js'
-import { pushOutcomeFor, readPushOutcome, type PushOutcome } from '../services/pushOutcome.js'
+import { sendDirectMessagePush } from '../services/directMessagePush.js'
+import { readPushOutcome, type PushOutcome } from '../services/pushOutcome.js'
 import { getPushBadgeCount } from '../services/unreadCount.js'
 import { resolveIlsa } from '../services/ilsaResolution.js'
 import { withdrawMessage, WITHDRAW_WINDOW_MS } from '../services/messageWithdrawal.js'
@@ -1499,7 +1499,7 @@ router.post('/inbox/threads/:id/messages', requirePartner, async (req, res) => {
         // created - the number their device should badge with. Per recipient,
         // and undefined (badge omitted) if it can't be worked out.
         const badge = await getPushBadgeCount(r.userId)
-        const result = await sendPushNotification(tokens, {
+        const { outcome } = await sendDirectMessagePush(conversation.schoolId, tokens, {
           title: `Message from ${senderDisplayName}`,
           // The notification body is the THIRD place a wordless message
           // would have gone blank — a push that says nothing is worse than
@@ -1514,12 +1514,9 @@ router.post('/inbox/threads/:id/messages', requirePartner, async (req, res) => {
           },
           badge,
         })
-        if (isPrimaryParent) {
-          parentPush = pushOutcomeFor({ muted: false, tokenCount: tokens.length, successCount: result.successCount })
-        }
-        if (result.failedTokens.length > 0) {
-          await removeInvalidTokens(result.failedTokens)
-        }
+        // Dead tokens are removed and a passing failure is retried via the
+        // outbox — see directMessagePush.ts.
+        if (isPrimaryParent) parentPush = outcome
       }
     }
     if (parentPush) {

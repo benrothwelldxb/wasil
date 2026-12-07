@@ -19,6 +19,7 @@ const prismaMock = {
   notification: { create: vi.fn() },
   deviceToken: { findMany: vi.fn() },
   user: { findFirst: vi.fn(), findUnique: vi.fn() },
+  outboxEntry: { create: vi.fn(async () => ({})) },
 }
 const sendPush = vi.fn()
 vi.mock('../src/services/prisma', () => ({ default: prismaMock }))
@@ -97,12 +98,25 @@ describe('recording it when staff send', () => {
     expect(res.body.pushOutcome).toBeNull()
   })
 
-  // Every device refusing looks the same as a brief FCM outage. Say nothing.
-  it('claims nothing when every device refused', async () => {
+  // Every device refusing for a passing reason looks like a brief FCM outage:
+  // claim nothing yet, and hand it to the outbox to retry.
+  it('claims nothing and retries when every device failed in passing', async () => {
     tokensFor({ 'p-1': ['tok-a'] })
-    sendPush.mockResolvedValue({ successCount: 0, failureCount: 1, failedTokens: ['tok-a'] })
+    sendPush.mockResolvedValue({ successCount: 0, failureCount: 1, failedTokens: [], unavailable: true })
     await send()
     expect(prismaMock.conversationMessage.update).not.toHaveBeenCalled()
+    expect(prismaMock.outboxEntry.create).toHaveBeenCalledTimes(1)
+    expect(prismaMock.outboxEntry.create.mock.calls[0][0].data).toMatchObject({ kind: 'PUSH', payload: { tokens: ['tok-a'] } })
+  })
+
+  // Every token dead: after the clean-up the parent has no phone registered,
+  // which is what the teacher needs to see.
+  it('says NO_DEVICE when every registered device turned out to be gone', async () => {
+    tokensFor({ 'p-1': ['tok-a'] })
+    sendPush.mockResolvedValue({ successCount: 0, failureCount: 1, failedTokens: ['tok-a'], unavailable: false })
+    await send()
+    expect(stored()).toEqual(['NO_DEVICE'])
+    expect(prismaMock.outboxEntry.create).not.toHaveBeenCalled()
   })
 
   // readAt is about the primary parent; so is this. A co-guardian's phone

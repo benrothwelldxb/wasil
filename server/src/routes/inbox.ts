@@ -5,8 +5,8 @@ import prisma from '../services/prisma.js'
 import { isAuthenticated, isAdmin, isStaff, loadUserWithRelations } from '../middleware/auth.js'
 import { uploadFile, generateKey } from '../services/storage.js'
 import { checkUpload, ATTACHMENT_MIME_TYPES } from '../services/uploadValidation.js'
-import { sendPushNotification, removeInvalidTokens } from '../services/firebase.js'
-import { pushOutcomeFor, readPushOutcome, type PushOutcome } from '../services/pushOutcome.js'
+import { sendDirectMessagePush } from '../services/directMessagePush.js'
+import { readPushOutcome, type PushOutcome } from '../services/pushOutcome.js'
 import { enqueueParentMessageAlert } from '../services/messageAlert.js'
 import { getInboxUnreadCount, getPushBadgeCount } from '../services/unreadCount.js'
 import { teachingStaffForClasses, timetableLookupPossible } from '../services/classTeachingStaff.js'
@@ -657,7 +657,7 @@ router.post('/conversations/:id/messages', isAuthenticated, async (req, res) => 
         // created - the number their device should badge with. Per recipient,
         // and undefined (badge omitted) if it can't be worked out.
         const badge = await getPushBadgeCount(r.userId)
-        const result = await sendPushNotification(tokens, {
+        const { outcome } = await sendDirectMessagePush(conversation.schoolId, tokens, {
           title: `Message from ${senderDisplayName}`,
           body: content.trim().substring(0, 200),
           data: {
@@ -668,12 +668,9 @@ router.post('/conversations/:id/messages', isAuthenticated, async (req, res) => 
           },
           badge,
         })
-        if (isPrimaryParent) {
-          parentPush = pushOutcomeFor({ muted: false, tokenCount: tokens.length, successCount: result.successCount })
-        }
-        if (result.failedTokens.length > 0) {
-          await removeInvalidTokens(result.failedTokens)
-        }
+        // Dead tokens are removed and a passing failure is retried via the
+        // outbox — see directMessagePush.ts.
+        if (isPrimaryParent) parentPush = outcome
       }
     }
     if (parentPush) {
