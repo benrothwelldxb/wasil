@@ -210,6 +210,7 @@ model School {
   googleCalendarEmail        String?
   transportAssignments       TransportAssignment[]
   transportRuns              TransportRun[]
+  attendanceReminders        AttendanceReminder[]
   suggestions                Suggestion[]
 }
 
@@ -610,8 +611,9 @@ model Student {
   // Report card relations
   reports            StudentReport[]
   // Attendance relations
-  attendanceRecords  AttendanceRecord[]
-  attendanceRequests AttendanceRequest[]
+  attendanceRecords   AttendanceRecord[]
+  attendanceRequests  AttendanceRequest[]
+  attendanceReminders AttendanceReminder[]
 
   // "Test Student" backdoor flag. Enrolled in a real class so its linked Test
   // Parent receives that class's live content, but HIDDEN from every staff-
@@ -1442,6 +1444,7 @@ enum AuditResourceType {
   EMERGENCY_ALERT
   ATTENDANCE
   ATTENDANCE_REQUEST
+  ATTENDANCE_REMINDER
   USER
   // A school safeguarding/admin actor accessed the retained parent↔ILSA
   // thread(s) for a pupil via the passive oversight route (ADR 0006, #4).
@@ -2931,6 +2934,28 @@ model AttendanceRequest {
   @@index([schoolId, status])
   @@index([studentId])
   @@index([parentId])
+}
+
+/// "Is your child at school today?" — a nudge Desk's front office sends to the
+/// guardians of a pupil who is absent on the morning register with nothing
+/// reported. One row per (school, pupil, day): the unique key is what makes
+/// the send idempotent, so a double click, a retry, or two receptionists on
+/// the same board reach a family once, never twice.
+model AttendanceReminder {
+  id         String   @id @default(cuid())
+  schoolId   String
+  school     School   @relation(fields: [schoolId], references: [id])
+  studentId  String
+  student    Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  /// School-local calendar date, "2026-12-07".
+  date       String
+  /// The Connect user (reception/admin) the partner request resolved to.
+  sentById   String
+  /// Distinct parents it was dispatched to, as answered to Desk.
+  recipients Int
+  createdAt  DateTime @default(now())
+
+  @@unique([schoolId, studentId, date])
 }
 
 enum AttendanceRequestType {
