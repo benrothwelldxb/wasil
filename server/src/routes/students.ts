@@ -400,6 +400,9 @@ router.get('/reports/my-children', isAuthenticated, async (req: Request, res: Re
       academicYear: r.academicYear,
       title: r.title,
       createdAt: r.createdAt.toISOString(),
+      // When parents could first see it: a scheduled report is new on the day
+      // it is released, not the day the sending app delivered it.
+      releasedAt: (r.publishAt ?? r.createdAt).toISOString(),
     })))
   } catch (error) {
     console.error('Error fetching children reports:', error)

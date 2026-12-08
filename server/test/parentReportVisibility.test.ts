@@ -28,4 +28,24 @@ describe("a parent's reports list", () => {
     expect(where.studentId).toEqual({ in: ['stu-maya'] })
     expect(where.OR).toEqual([{ publishAt: null }, { publishAt: { lte: expect.any(Date) } }])
   })
+
+  // The dashboard's "new report" card counts from release, not delivery: a
+  // report Passport sent a week early is new on the day parents can see it.
+  it('dates each report from when parents could first see it', async () => {
+    const base = {
+      studentId: 'stu-maya', fileName: 'r.pdf', fileUrl: 'u', fileSize: 1, reportType: 'REPORT_CARD',
+      reportPeriod: null, academicYear: null, title: null,
+      student: { firstName: 'Maya', lastName: 'K', class: { name: 'Y2' } },
+    }
+    prismaMock.studentReport.findMany.mockResolvedValueOnce([
+      { ...base, id: 'sched', createdAt: new Date('2026-12-01T00:00:00Z'), publishAt: new Date('2026-12-07T05:00:00Z') },
+      { ...base, id: 'now', createdAt: new Date('2026-12-02T00:00:00Z'), publishAt: null },
+    ] as never)
+    const app = express()
+    app.use('/api/students', studentRoutes)
+    const res = await request(app).get('/api/students/reports/my-children')
+    expect(res.body.map((r: { releasedAt: string }) => r.releasedAt)).toEqual([
+      '2026-12-07T05:00:00.000Z', '2026-12-02T00:00:00.000Z',
+    ])
+  })
 })
