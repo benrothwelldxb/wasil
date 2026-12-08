@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MessageCard, SwipeToHide } from '../components/messages'
 import { CalendarChangesStrip } from '../components/CalendarChangesStrip'
+import { NewReportCard } from '../components/NewReportCard'
 import { AvailabilityQuestions } from '../components/schedule/AvailabilityQuestions'
 import { FixtureDay } from '../components/schedule/FixtureDay'
 import { PulseBanner, PulseSurveyModal } from '../components/pulse'
@@ -1247,6 +1248,11 @@ export function ParentDashboard() {
       {consultationSummary?.consultation && (
         <ConsultationCard summary={consultationSummary.consultation} />
       )}
+
+      {/* A report released in the last 30 days that this parent hasn't opened
+          from here. The side menu is where last year's live; this one should
+          not need finding. */}
+      <NewReportCard />
 
       {/* What the school is promoting. Deliberately a list of neutral cards
           rather than another hardcoded banner: services, and later activities

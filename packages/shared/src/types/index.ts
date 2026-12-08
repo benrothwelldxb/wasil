@@ -834,6 +834,8 @@ export interface StudentReport {
   /** Admin views only: set while the report is hidden from parents until this time. */
   scheduledFor?: string | null
   createdAt: string
+  /** Parent view: when it became visible (publishAt, else createdAt). */
+  releasedAt?: string
 }
 
 export interface StudentSearchResult {
